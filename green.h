@@ -65,6 +65,8 @@ typedef struct
 	
 }	Green_Document;
 
+#define GREEN_BG_PRESETS	4
+
 typedef struct
 {
 	unsigned short	flags, width, height;
@@ -74,6 +76,20 @@ typedef struct
 	Green_FitMethod	fit_method;
 	double	step, zoomstep;
 	unsigned char	bb;
+	
+	/* persistent user settings (see state.c) */
+	int	dark;
+		// 0: normal page colours, 1: dark mode (inverted page)
+	int	bg_index;
+		// -1: use the configured/default background colour,
+		// 0..GREEN_BG_PRESETS-1: index into green_bg_presets
+	Green_RGBA	c_bg_default;
+		// background colour from the config file / built-in default
+	char	*state_dir;
+		// where settings and reading progress are kept (NULL: disabled)
+	int	progress_dirty;
+	unsigned long	progress_changed;
+		// SDL tick of the last change, used to debounce saving
 	
 	struct
 	{
@@ -98,6 +114,16 @@ void	Green_ScrollRelative( Green_Document *doc, int x, int y, int w, int h, int 
 void	Green_GetScrollRegion( Green_Document *doc, int w, int h, int *scroll_w, int *scroll_h );
 void	Green_Zoom( Green_Document *doc, int width, int height, double new_fs );
 int	Green_FindNext( Green_Document *doc, int start );
+
+/* state.c: user settings and per-document reading progress */
+extern const Green_RGBA	green_bg_presets[GREEN_BG_PRESETS];
+void	Green_StateInit( Green_RTD *rtd );
+void	Green_ApplyBackground( Green_RTD *rtd );
+void	Green_SettingsSave( Green_RTD *rtd );
+void	Green_ToggleDark( Green_RTD *rtd );
+void	Green_CycleBackground( Green_RTD *rtd );
+void	Green_ProgressRestore( Green_RTD *rtd, Green_Document *doc );
+void	Green_ProgressSave( Green_RTD *rtd, Green_Document *doc );
 
 
 inline static

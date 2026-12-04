@@ -21,13 +21,13 @@ SDL_LIBS	:=	$$(sdl-config --libs)
 all: green
 
 clean:
-	$(RM) green main.o green.o sdl.o
+	$(RM) green main.o green.o sdl.o state.o
 
 install: green
 	$(INSTALL) green $(DESTDIR)/$(BINDIR)/
 	$(INSTALL) green.1 $(MANDIR)/man1/
 
-green: main.o green.o sdl.o
+green: main.o green.o sdl.o state.o
 	$(CC) $^ $(POPPLER_LIBS) $(SDL_LIBS) -o $@
 
 main.o: main.c green.h
@@ -38,3 +38,6 @@ green.o: green.c green.h
 
 sdl.o: sdl.c green.h
 	$(CC) $(CFLAGS) -c $< $(POPPLER_CFLAGS) $(SDL_CFLAGS) -o $@
+
+state.o: state.c green.h
+	$(CC) $(CFLAGS) -c $< $(POPPLER_CFLAGS) -o $@

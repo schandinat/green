@@ -139,6 +139,7 @@ void	Green_Close( Green_RTD *rtd, int id )
 	if (id < 0 || id >= rtd->doc_count || !rtd->docs[id])
 		return;
 	
+	Green_ProgressSave( rtd, rtd->docs[id] );
 	g_object_unref( G_OBJECT( rtd->docs[id]->doc ) );
 	free( rtd->docs[id]->search_str );
 	free( rtd->docs[id] );
