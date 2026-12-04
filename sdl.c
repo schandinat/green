@@ -113,11 +113,87 @@ void	GetInput( IBuffer *input, SDL_Event *event )
 	return;
 }
 
+/* The Miyoo Mini's panel shows the framebuffer turned by 180 degrees. Like the
+ * stock Onion build, everything is drawn upright into an off-screen canvas which
+ * Present() copies to the screen rotated by 180 degrees (set GREEN_NOFLIP=1 to
+ * disable that when running on an ordinary desktop). */
+static SDL_Surface	*screen_surface = NULL;
+static SDL_Surface	*canvas_surface = NULL;
+static int	canvas_flip = 1;
+
+static SDL_Surface*	Canvas( void )
+{
+	return canvas_surface ? canvas_surface : SDL_GetVideoSurface();
+}
+
+static void	Present( void )
+{
+	SDL_Surface	*s = screen_surface, *c = canvas_surface;
+	Uint32	*src, *dst;
+	int	x, y, w, h;
+	
+	if (!s || !c)
+		return;
+	
+	if (s->format->BytesPerPixel != 4 || c->format->BytesPerPixel != 4)
+	{
+		SDL_BlitSurface( c, NULL, s, NULL );
+		SDL_Flip( s );
+		return;
+	}
+	
+	w = c->w < s->w ? c->w : s->w;
+	h = c->h < s->h ? c->h : s->h;
+	for (y = 0; y < h; y++)
+	{
+		src = (Uint32*)((Uint8*)c->pixels + y * c->pitch);
+		if (canvas_flip)
+		{
+			dst = (Uint32*)((Uint8*)s->pixels + (h - 1 - y) * s->pitch);
+			for (x = 0; x < w; x++)
+				dst[w - 1 - x] = src[x];
+		}
+		else
+		{
+			dst = (Uint32*)((Uint8*)s->pixels + y * s->pitch);
+			for (x = 0; x < w; x++)
+				dst[x] = src[x];
+		}
+	}
+	
+	SDL_Flip( s );
+	return;
+}
+
+/* dark mode: white paper becomes DARK_PAPER, black ink becomes DARK_INK
+ * (not pure black/white, which is harsher to read at night) */
+#define DARK_PAPER	0x14
+#define DARK_INK	0xD2
+
+/* delay after the last change before reading progress is written to disk */
+#define PROGRESS_DELAY	1500
+
+/* Per-channel colour tables: map[] is the plain 0..255 value, lut_*[] the
+ * value already shifted into the display's pixel format. */
+static void	BuildColourTables( SDL_PixelFormat *fmt, int dark, Uint8 *map, Uint32 *lut_r, Uint32 *lut_g, Uint32 *lut_b )
+{
+	int	i, v;
+	
+	for (i = 0; i < 256; i++)
+	{
+		v = dark ? DARK_PAPER + (255 - i) * (DARK_INK - DARK_PAPER) / 255 : i;
+		map[i] = v;
+		lut_r[i] = (Uint32)(v >> fmt->Rloss) << fmt->Rshift;
+		lut_g[i] = (Uint32)(v >> fmt->Gloss) << fmt->Gshift;
+		lut_b[i] = (Uint32)(v >> fmt->Bloss) << fmt->Bshift;
+	}
+}
+
 void	RenderPage( Green_RTD *rtd, SDL_Rect dest, int xoff, int yoff, PopplerPage *page, double tscale )
 {
 	PopplerRectangle	*rect;
 	Green_Document	*doc = rtd->docs[rtd->doc_cur];
-	SDL_Surface	*display = SDL_GetVideoSurface();
+	SDL_Surface	*display = Canvas();
 	SDL_PixelFormat	fmt = *display->format;
 	cairo_surface_t	*surface;
 	cairo_t		*context;
@@ -129,7 +205,10 @@ void	RenderPage( Green_RTD *rtd, SDL_Rect dest, int xoff, int yoff, PopplerPage 
 	GList	*list = NULL;
 	Uint32	*src, *dst;
 	int	x, y, rowstride, w, h, dir_x, dir_y;
+	Uint8	map[256];
+	Uint32	lut_r[256], lut_g[256], lut_b[256];
 
+	BuildColourTables( &fmt, rtd->dark, map, lut_r, lut_g, lut_b );
 	if (doc->search_str)
 		list = poppler_page_find_text( page, doc->search_str );
 
@@ -189,9 +268,7 @@ void	RenderPage( Green_RTD *rtd, SDL_Rect dest, int xoff, int yoff, PopplerPage 
 				+ dest.x * fmt.BytesPerPixel;
 			for (x = 0; x < dest.w; x++)
 			{
-				*dst = ((((*src>>16)&0xFF)>>fmt.Rloss)<<fmt.Rshift)
-					| ((((*src>>8)&0xFF)>>fmt.Gloss)<<fmt.Gshift)
-					| (((*src&0xFF)>>fmt.Bloss)<<fmt.Bshift);
+				*dst = lut_r[(*src>>16)&0xFF] | lut_g[(*src>>8)&0xFF] | lut_b[*src&0xFF];
 				
 				src = (void*)src + dir_x * rowstride;
 				dst = (void*)dst + fmt.BytesPerPixel;
@@ -207,9 +284,7 @@ void	RenderPage( Green_RTD *rtd, SDL_Rect dest, int xoff, int yoff, PopplerPage 
 				+ dest.x * fmt.BytesPerPixel;
 			for (x = 0; x < dest.w; x++)
 			{
-				*dst = ((((*src>>16)&0xFF)>>fmt.Rloss)<<fmt.Rshift)
-					| ((((*src>>8)&0xFF)>>fmt.Gloss)<<fmt.Gshift)
-					| (((*src&0xFF)>>fmt.Bloss)<<fmt.Bshift);
+				*dst = lut_r[(*src>>16)&0xFF] | lut_g[(*src>>8)&0xFF] | lut_b[*src&0xFF];
 				
 				src += dir_x;
 				dst = (void*)dst + fmt.BytesPerPixel;
@@ -307,9 +382,9 @@ void	RenderPage( Green_RTD *rtd, SDL_Rect dest, int xoff, int yoff, PopplerPage 
 						+ (dest.x + (int)rect->x1) * fmt.BytesPerPixel;
 					for (x = rect->x1; x < (int)rect->x2; x++)
 					{
-						*dst = ((((((*src>>16)&0xFF) * ia + ar) / 256)>>fmt.Rloss)<<fmt.Rshift)
-							| ((((((*src>>8)&0xFF) * ia + ag) / 256)>>fmt.Gloss)<<fmt.Gshift)
-							| (((((*src&0xFF) * ia + ab) / 256)>>fmt.Bloss)<<fmt.Bshift);
+						*dst = (((((map[(*src>>16)&0xFF]) * ia + ar) / 256)>>fmt.Rloss)<<fmt.Rshift)
+							| (((((map[(*src>>8)&0xFF]) * ia + ag) / 256)>>fmt.Gloss)<<fmt.Gshift)
+							| ((((map[*src&0xFF] * ia + ab) / 256)>>fmt.Bloss)<<fmt.Bshift);
 						
 						src = (void*)src + dir_x * rowstride;
 						dst = (void*)dst + fmt.BytesPerPixel;
@@ -325,9 +400,9 @@ void	RenderPage( Green_RTD *rtd, SDL_Rect dest, int xoff, int yoff, PopplerPage 
 						+ (dest.x + (int)rect->x1) * fmt.BytesPerPixel;
 					for (x = rect->x1; x < (int)rect->x2; x++)
 					{
-						*dst = ((((((*src>>16)&0xFF) * ia + ar) / 256)>>fmt.Rloss)<<fmt.Rshift)
-							| ((((((*src>>8)&0xFF) * ia + ag) / 256)>>fmt.Gloss)<<fmt.Gshift)
-							| (((((*src&0xFF) * ia + ab) / 256)>>fmt.Bloss)<<fmt.Bshift);
+						*dst = (((((map[(*src>>16)&0xFF]) * ia + ar) / 256)>>fmt.Rloss)<<fmt.Rshift)
+							| (((((map[(*src>>8)&0xFF]) * ia + ag) / 256)>>fmt.Gloss)<<fmt.Gshift)
+							| ((((map[*src&0xFF] * ia + ab) / 256)>>fmt.Bloss)<<fmt.Bshift);
 						
 						src += dir_x;
 						dst = (void*)dst + fmt.BytesPerPixel;
@@ -347,7 +422,7 @@ void	Render( Green_RTD *rtd )
 {
 	Green_Document	*doc;
 	PopplerPage	*page = NULL;
-	SDL_Surface	*display = SDL_GetVideoSurface();
+	SDL_Surface	*display = Canvas();
 	SDL_Rect	rect;
 	double	tscale;
 	int	w, h;
@@ -358,11 +433,14 @@ void	Render( Green_RTD *rtd )
 	SDL_FillRect( display, &rect, SDL_MapRGB( display->format, rtd->c_background.r, rtd->c_background.g, rtd->c_background.b ));
 	if (!Green_IsDocValid( rtd, rtd->doc_cur ))
 	{
-		SDL_UpdateRect( display, 0, 0, 0, 0 );
+		Present();
 		return;
 	}
 	
 	doc = rtd->docs[rtd->doc_cur];
+	Green_ValidateOffset( doc, display->w, display->h );
+	rtd->progress_dirty = 1;
+	rtd->progress_changed = SDL_GetTicks();
 	tscale = Green_Fit( doc, display->w, display->h ) * doc->finescale;
 	page = poppler_document_get_page( doc->doc, doc->page_cur );
 	Green_GetDimension( page, &w, &h, tscale, doc->rotation % 2 );
@@ -372,14 +450,14 @@ void	Render( Green_RTD *rtd )
 	rect.y = (display->h - rect.h) / 2;
 	RenderPage( rtd, rect, doc->xoffset, doc->yoffset, page, tscale );
 	g_object_unref( G_OBJECT( page ) );
-	SDL_UpdateRect( display, 0, 0, 0, 0 );
+	Present();
 	return;
 }
 
 RState	NormalInput( Green_RTD *rtd, SDL_Event *event, unsigned short *flags )
 {
 	Green_Document	*doc = NULL;
-	SDL_Surface	*display = SDL_GetVideoSurface();
+	SDL_Surface	*display = Canvas();
 	RState	state = NORMAL;
 	int	f = 0;
 	
@@ -545,6 +623,125 @@ RState	NormalInput( Green_RTD *rtd, SDL_Event *event, unsigned short *flags )
 	return state;
 }
 
+/* Close the current document; leave the program when none is left, so the
+ * launcher script can show its file list again. */
+static void	CloseCurrent( Green_RTD *rtd, unsigned short *flags )
+{
+	int	i;
+	
+	Green_Close( rtd, rtd->doc_cur );
+	for (i = 0; i < rtd->doc_count; i++)
+	{
+		if (!rtd->docs[i])
+			continue;
+		
+		rtd->doc_cur = i;
+		*flags |= FLAG_RENDER;
+		return;
+	}
+	
+	*flags |= FLAG_QUIT;
+}
+
+/* As in the stock build, a jump that would leave the document is ignored. */
+static void	GotoPageClamped( Green_RTD *rtd, Green_Document *doc, int page, unsigned short *flags )
+{
+	if (page < 0 || page >= doc->page_count || page == doc->page_cur)
+		return;
+	
+	Green_GotoPage( doc, page, true );
+	*flags |= FLAG_RENDER;
+}
+
+/* Miyoo Mini buttons (as reported by its SDL 1.2 as keyboard keys).
+ * Returns 1 if the key was handled here. D-pad scrolling is left to NormalInput.
+ *
+ *   A  space      fit to width        L1  e    previous page
+ *   B  left ctrl  rotate              R1  t    next page
+ *   X  left shift zoom in             L2  tab  back 10 pages
+ *   Y  left alt   zoom out            R2  bksp forward 10 pages
+ *   Start  return dark mode on/off
+ *   Select right ctrl  cycle the background shown around the page
+ *   Menu   escape close the file
+ */
+static int	MiyooInput( Green_RTD *rtd, SDL_Event *event, unsigned short *flags )
+{
+	Green_Document	*doc = NULL;
+	SDL_Surface	*display = Canvas();
+	
+	if (Green_IsDocValid( rtd, rtd->doc_cur ))
+		doc = rtd->docs[rtd->doc_cur];
+	
+	switch (event->key.keysym.sym)
+	{
+		case SDLK_ESCAPE:
+			CloseCurrent( rtd, flags );
+			return 1;
+		case SDLK_RETURN:
+			Green_ToggleDark( rtd );
+			*flags |= FLAG_RENDER;
+			return 1;
+		case SDLK_RCTRL:
+			Green_CycleBackground( rtd );
+			*flags |= FLAG_RENDER;
+			return 1;
+		case SDLK_SPACE:
+			if (!doc)
+				return 1;
+			
+			doc->fit_method = WIDTH;
+			doc->finescale = 1;
+			doc->xoffset = 0;
+			doc->yoffset = 0;
+			*flags |= FLAG_RENDER;
+			return 1;
+		case SDLK_LCTRL:
+			if (!doc)
+				return 1;
+			
+			Green_RotateRight( doc );
+			Green_ValidateOffset( doc, display->w, display->h );
+			*flags |= FLAG_RENDER;
+			return 1;
+		case SDLK_LSHIFT:
+			if (!doc)
+				return 1;
+			
+			Green_Zoom( doc, display->w, display->h, doc->finescale * rtd->zoomstep );
+			*flags |= FLAG_RENDER;
+			return 1;
+		case SDLK_LALT:
+			if (!doc)
+				return 1;
+			
+			Green_Zoom( doc, display->w, display->h, doc->finescale / rtd->zoomstep );
+			*flags |= FLAG_RENDER;
+			return 1;
+		case SDLK_e:
+			if (doc)
+				GotoPageClamped( rtd, doc, doc->page_cur - 1, flags );
+			
+			return 1;
+		case SDLK_t:
+			if (doc)
+				GotoPageClamped( rtd, doc, doc->page_cur + 1, flags );
+			
+			return 1;
+		case SDLK_TAB:
+			if (doc)
+				GotoPageClamped( rtd, doc, doc->page_cur - 10, flags );
+			
+			return 1;
+		case SDLK_BACKSPACE:
+			if (doc)
+				GotoPageClamped( rtd, doc, doc->page_cur + 10, flags );
+			
+			return 1;
+		default:
+			return 0;
+	}
+}
+
 Uint32	live_timer( Uint32 interval, void *param )
 {
 	SDL_Event	event;
@@ -576,7 +773,7 @@ int	Green_SDL_Main( Green_RTD *rtd )
 	}
 	
 	SDL_WM_SetCaption( "green - the PDF reader", NULL );
-	display = SDL_SetVideoMode( rtd->width, rtd->height, 0, SDL_SWSURFACE | SDL_ANYFORMAT | SDL_RESIZABLE | (rtd->flags&GREEN_FULLSCREEN ? SDL_FULLSCREEN : 0) );
+	display = SDL_SetVideoMode( rtd->width, rtd->height, 32, SDL_SWSURFACE | (rtd->flags&GREEN_FULLSCREEN ? SDL_FULLSCREEN : 0) );
 	if (!display)
 	{
 		SDL_Quit();
@@ -590,6 +787,18 @@ int	Green_SDL_Main( Green_RTD *rtd )
 		fprintf( stderr, "Palettes are not supported!\n" );
                 return 3;
 	}
+	
+	screen_surface = display;
+	canvas_flip = !getenv( "GREEN_NOFLIP" );
+	canvas_surface = SDL_CreateRGBSurface( SDL_SWSURFACE, display->w, display->h, 32, 0, 0, 0, 0 );
+	if (!canvas_surface)
+	{
+		SDL_Quit();
+		fprintf( stderr, "SDL_CreateRGBSurface failed: %s\n", SDL_GetError() );
+		return 2;
+	}
+	
+	display = canvas_surface;
 	
 	timer = SDL_AddTimer( live_interval, live_timer, NULL );
 	mouse_last = SDL_GetTicks();
@@ -619,6 +828,9 @@ int	Green_SDL_Main( Green_RTD *rtd )
 					flags |= FLAG_QUIT;
 					break;
 				case SDL_KEYDOWN:
+					if (state == NORMAL && MiyooInput( rtd, &event, &flags ))
+						break;
+					
 					if (event.key.keysym.sym == SDLK_ESCAPE)
 						state = NORMAL;
 					else if (event.key.keysym.sym == SDLK_RETURN)
@@ -739,17 +951,6 @@ int	Green_SDL_Main( Green_RTD *rtd )
 					
 					break;
 				case SDL_VIDEORESIZE:
-					display = SDL_SetVideoMode( event.resize.w, event.resize.h, 0, SDL_HWSURFACE | SDL_ANYFORMAT | SDL_RESIZABLE );
-					if (!display)
-					{
-						SDL_Quit();
-						fprintf( stderr, "SDL_SetVideoMode failed: %s\n", SDL_GetError() );
-						return -5;
-					}
-					
-					if (Green_IsDocValid( rtd, rtd->doc_cur ))
-						Green_ValidateOffset( rtd->docs[rtd->doc_cur], display->w, display->h );
-					
 					flags |= FLAG_RENDER;
 					break;
 				case SDL_MOUSEMOTION:
@@ -809,6 +1010,13 @@ int	Green_SDL_Main( Green_RTD *rtd )
 					
 					break;
 				case SDL_USEREVENT:
+					if (rtd->progress_dirty && (Uint32)(SDL_GetTicks() - rtd->progress_changed) >= PROGRESS_DELAY)
+					{
+						rtd->progress_dirty = 0;
+						if (Green_IsDocValid( rtd, rtd->doc_cur ))
+							Green_ProgressSave( rtd, rtd->docs[rtd->doc_cur] );
+					}
+					
 					if (rtd->mouse.visibility > 0)
 					{
 						mouse_cur = SDL_GetTicks();
@@ -851,6 +1059,10 @@ int	Green_SDL_Main( Green_RTD *rtd )
 		}	while (event_count && SDL_PollEvent( &event ));
 		
 	}	while (!(flags&FLAG_QUIT));
+	
+	for (x = 0; x < rtd->doc_count; x++)
+		if (rtd->docs[x])
+			Green_ProgressSave( rtd, rtd->docs[x] );
 	
 	SDL_RemoveTimer( timer );
 	SDL_Quit();

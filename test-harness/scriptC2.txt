@@ -1,0 +1,6 @@
+wait 700
+mark C_restored
+key 27
+wait 300
+mark C_after_menu
+quit

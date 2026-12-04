@@ -890,8 +890,8 @@ int	main( int argc, char *argv[] )
 	int i, err = 0;
 	
 	rtd.flags = 0;
-	rtd.width = 0;
-	rtd.height = 0;	
+	rtd.width = 640;	/* Miyoo Mini (Plus) screen; -width/-height still override */
+	rtd.height = 480;
 	rtd.docs = NULL;
 	rtd.doc_count = 0;
 	rtd.doc_cur = 0;
@@ -903,7 +903,7 @@ int	main( int argc, char *argv[] )
 	rtd.c_highlight.g = 0xFF;
 	rtd.c_highlight.b = 0x80;
 	rtd.c_highlight.a = 0x80;
-	rtd.fit_method = NATURAL;
+	rtd.fit_method = WIDTH;	/* stock Onion build default; -fit / config still override */
 	rtd.step = 1;
 	rtd.zoomstep = 1.1;
 	rtd.bb = 0x04;
@@ -1001,6 +1001,8 @@ int	main( int argc, char *argv[] )
 			return err;
 	}
 	
+	Green_StateInit( &rtd );
+	
 	for (i = 1; i < argc; i++)
 	{
 		if (argv[i][0] != '-')
@@ -1084,11 +1086,15 @@ int	main( int argc, char *argv[] )
 		if (argv[i][0] == '-')
 			continue;
 		
-		if (Green_Open( &rtd, argv[i] ) < 0)
+		if ((err = Green_Open( &rtd, argv[i] )) < 0)
 		{
 			fprintf( stderr, "Failed to open: %s\n", argv[i] );
+			err = 0;
 			continue;
 		}
+		
+		Green_ProgressRestore( &rtd, rtd.docs[err] );
+		err = 0;
 	}
 	
 	return Green_SDL_Main( &rtd );

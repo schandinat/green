@@ -1,0 +1,13 @@
+wait 1500
+mark B00_open
+key 274
+mark B01_down
+key 274
+mark B02_down
+key 308
+mark B03_zoomout
+key 308
+mark B04_zoomout
+key 275
+mark B05_right
+quit

@@ -1,0 +1,15 @@
+wait 700
+key 116
+key 116
+key 116
+key 274
+key 308
+key 308
+key 308
+key 308
+key 308
+key 13
+key 305
+wait 2500
+mark C_final
+quit
